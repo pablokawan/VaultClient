@@ -53,11 +53,19 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tags must use vMAJOR.MINOR.PATCH." >&2
+          number='(0|[1-9][0-9]*)'
+          identifier="($number|[0-9a-z-]*[a-z-][0-9a-z-]*)"
+          semver="^$number\.$number\.$number(-$identifier(\.$identifier)*)?$"
+          if [[ ! "$version" =~ $semver ]]; then
+            echo "Release tags must use vMAJOR.MINOR.PATCH with an optional lowercase SemVer pre-release suffix." >&2
             exit 1
           fi
-          dotnet pack src/VaultClient/VaultClient.csproj -c Release -p:Version="$version" -o "$RUNNER_TEMP/packages"
+          project_version=$(dotnet msbuild src/VaultClient/VaultClient.csproj -getProperty:Version -nologo)
+          if [[ "$version" != "$project_version" ]]; then
+            echo "Release tag version must match the project version." >&2
+            exit 1
+          fi
+          dotnet pack src/VaultClient/VaultClient.csproj -c Release -o "$RUNNER_TEMP/packages"
           echo "package=$RUNNER_TEMP/packages/VaultClient.$version.nupkg" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub package
         env:
@@ -71,7 +79,11 @@ jobs:
         shell: bash
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" "$PACKAGE" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+            release_flags=()
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              release_flags+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" "$PACKAGE" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${release_flags[@]}"
           elif ! gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq "$(basename "$PACKAGE")"; then
             gh release upload "$GITHUB_REF_NAME" "$PACKAGE"
           fi
