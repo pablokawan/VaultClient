@@ -1,4 +1,4 @@
-namespace VaultClient;
+namespace Vault;
 
 /// <summary>Supplies an existing SecretID for AppRole authentication.</summary>
 public sealed class AppRoleSecretIdSource : IAppRoleSecretIdSource

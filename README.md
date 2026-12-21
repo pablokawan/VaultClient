@@ -14,7 +14,7 @@ A lightweight, cross-platform .NET library for HashiCorp Vault, designed for app
 
 ## Getting started
 
-VaultClient targets .NET 8 and later, including Native AOT applications. The package is currently built from source.
+VaultClient targets .NET 8 and later, including Native AOT applications. The package is currently built from source and exposes its API through the `Vault` namespace.
 
 ```bash
 dotnet pack src/VaultClient/VaultClient.csproj -c Release
@@ -22,37 +22,46 @@ dotnet pack src/VaultClient/VaultClient.csproj -c Release
 
 ### Token authentication
 
+Use a Vault-issued access token with permission to read the requested secret. In this example, the application obtains the token from the `VAULT_TOKEN` environment variable.
+
 ```csharp
-using VaultClient;
+using Vault;
 
-using var http = VaultHttpClient.Create(new Uri("https://vault.example.com"));
+var token = Environment.GetEnvironmentVariable("VAULT_TOKEN")
+    ?? throw new InvalidOperationException("VAULT_TOKEN is required.");
 
-var vault = new VaultKvClient(http, new VaultTokenSource(token));
+var settings = new VaultClientSettings("https://vault.example.com",
+    new VaultTokenSource(token));
+
+await using IVaultClient vault = new VaultClient(settings);
+
 var secret = await vault.ReadAsync("sample/settings");
 ```
 
 ### AppRole authentication
 
+Set `VAULT_ROLE_ID` and `VAULT_SECRET_ID` to the credentials supplied for your AppRole.
+
 ```csharp
-using VaultClient;
+using Vault;
 
-using var http = VaultHttpClient.Create(new Uri("https://vault.example.com"));
+var roleId = Environment.GetEnvironmentVariable("VAULT_ROLE_ID")
+    ?? throw new InvalidOperationException("VAULT_ROLE_ID is required.");
 
-await using var authentication = new AppRoleTokenSource(http,
-    new AppRoleOptions(roleId), new AppRoleSecretIdSource(secretId));
+var secretId = Environment.GetEnvironmentVariable("VAULT_SECRET_ID")
+    ?? throw new InvalidOperationException("VAULT_SECRET_ID is required.");
 
-var vault = new VaultKvClient(http, authentication);
+var authentication = new AppRoleAuthentication(roleId,
+    new AppRoleSecretIdSource(secretId));
+
+var settings = new VaultClientSettings("https://vault.example.com", authentication);
+
+await using IVaultClient vault = new VaultClient(settings);
+
 var secret = await vault.ReadAsync("sample/settings");
 ```
 
-Supply the address and credentials through your application's approved configuration. Use `AppRoleSecretIdSource` when the supplied credential is valid for reuse. When a fresh credential is required for each login, pass a callback using `DelegateAppRoleSecretIdSource`.
-
-```csharp
-await using var authentication = new AppRoleTokenSource(http,
-    new AppRoleOptions(roleId), new DelegateAppRoleSecretIdSource(getSecretIdAsync));
-```
-
-The callback accepts a `CancellationToken` and returns a `ValueTask<string>`. It should honor cancellation and supply a usable credential when a new session is required. AppRole authentication and token renewal are managed by the library.
+Supply the address and credentials through your application's approved configuration. Use `AppRoleSecretIdSource` when the supplied credential is valid for reuse. When a fresh credential is required for each login, pass your application’s credential retrieval callback to `DelegateAppRoleSecretIdSource`. The callback accepts a `CancellationToken` and returns a `ValueTask<string>`. It should honor cancellation and supply a usable credential when a new session is required. AppRole authentication and token renewal are managed by the library.
 
 ### Extensibility
 
@@ -60,11 +69,13 @@ The library exposes standard extension points for application-specific security 
 
 | Extension point | Purpose |
 | --- | --- |
-| `HttpClient` | Configure transport using the application's HTTP client and handlers, or use `VaultHttpClient`. |
+| `HttpClient` | Supply a custom transport through `VaultClientSettings.HttpClient`. |
 | `IVaultTokenSource` | Supply tokens through a custom authentication provider. |
 | `IAppRoleSecretIdSource` | Supply credentials for the built-in AppRole token lifecycle, including the provided static and callback sources. |
 
-Consumers own the lifecycle and configuration of their transport and credential providers. Reuse a long-lived HTTP client and dispose the authentication source and configuration provider during shutdown. `VaultHttpClient.Create` uses the platform TLS validation and disables automatic redirects. The AppRole credential source is called when a new authentication session is required.
+`VaultClientSettings` centralizes the server address, authentication, KV mount and response limits. The client creates an HTTP transport by default with standard TLS validation and automatic redirects disabled. An application can provide its own `HttpClient` with a matching `BaseAddress` and custom handlers. Set `VaultClientSettings.Timeout` when using the default transport, or configure the timeout on a supplied client.
+
+Reuse an `IVaultClient` throughout the application's lifetime. Dispose the configuration provider before disposing the client. The client disposes the transport and AppRole session it creates internally. The application owns any supplied `HttpClient` and externally supplied credential or token source. The low-level `VaultKvClient` and `AppRoleTokenSource` APIs are also available for applications that need direct control.
 
 ### Versioned writes
 
@@ -80,7 +91,7 @@ For Native AOT, write secrets using `JsonElement` or source-generated `JsonTypeI
 ### Configuration provider
 
 ```csharp
-using VaultClient.Configuration;
+using Vault.Configuration;
 
 builder.Configuration.AddVaultConfiguration(vault, "sample",
     reloadInterval: TimeSpan.FromMinutes(5));
@@ -90,19 +101,40 @@ Objects and arrays are flattened into standard .NET configuration keys. Omit `re
 
 The provider publishes a new snapshot after a successful refresh and retains the last complete snapshot if a refresh fails. Deleted values are removed after a successful refresh. Configuration values can be consumed through `IConfiguration` and the standard options pattern.
 
+By default, each configuration snapshot is limited to 16 MiB (the combined UTF-8 size of configuration keys and values), and a refresh has a two-minute time limit. Each successful HTTP response is also limited to 16 MiB. For larger configuration sets, adjust the snapshot limit and refresh timeout as needed.
+
+```csharp
+builder.Configuration.AddVaultConfiguration(vault, "sample",
+    reloadInterval: TimeSpan.FromMinutes(5),
+    maxSnapshotBytes: 32 * 1024 * 1024,
+    refreshTimeout: TimeSpan.FromMinutes(3));
+```
+
+If an individual secret requires a larger response, adjust the client's response limit as well.
+
+```csharp
+var settings = new VaultClientSettings("https://vault.example.com",
+    new VaultTokenSource(token))
+{
+    MaxResponseBytes = 32 * 1024 * 1024
+};
+
+await using IVaultClient vault = new VaultClient(settings);
+```
+
 ### Authentication health
 
 ```csharp
-var status = authentication.GetStatus();
+var status = vault.GetStatus();
 
-bool available = await authentication.CheckHealthAsync();
+bool available = await vault.CheckHealthAsync();
 ```
 
-These APIs provide health and session status information for applications using `AppRoleTokenSource`.
+The health check verifies the current token with Vault. Session status is available for managed AppRole authentication.
 
 ## Security considerations
 
-Use appropriately scoped permissions and trusted TLS endpoints. Keep credentials out of source code, logs, and configuration dumps. Disable automatic redirects on authenticated HTTP clients and retain certificate validation. Use dedicated read-only paths for configuration whenever possible. Choose bounded configuration subtrees and appropriate HTTP timeouts and response-size limits. Follow the security policies applicable to your application. Ensure that consumers of refreshed configuration can apply changes to derived clients, sessions or caches as appropriate.
+Use appropriately scoped permissions and trusted TLS endpoints. Keep credentials out of source code, logs, and configuration dumps. Clients bind requests to the validated Vault address supplied at construction. The built-in AppRole source and its KV client must use the same Vault address. When supplying a custom HTTP client, disable automatic redirects and retain certificate validation. Use dedicated read-only paths for configuration whenever possible. Choose bounded configuration subtrees and appropriate HTTP timeouts and response-size limits. Follow the security policies applicable to your application. Ensure that consumers of refreshed configuration can apply changes to derived clients, sessions or caches as appropriate.
 
 ## Validation
 

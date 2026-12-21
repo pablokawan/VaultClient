@@ -1,4 +1,4 @@
-namespace VaultClient;
+namespace Vault;
 
 public sealed class VaultTokenSource(string token) : IVaultTokenSource
 {

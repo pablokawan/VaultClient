@@ -2,7 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
-namespace VaultClient;
+namespace Vault;
 
 public interface IVaultTokenSource
 {
@@ -39,6 +39,8 @@ public sealed class AppRoleTokenSource : IVaultTokenSource, IVaultTokenRejection
     private sealed record Session(string Token, DateTimeOffset ExpiresAt, DateTimeOffset RenewAt, bool Renewable);
 
     private readonly HttpClient http;
+    private readonly Uri address;
+    private readonly int maxResponseBytes;
     private readonly AppRoleOptions options;
     private readonly IAppRoleSecretIdSource credentials;
     private readonly SemaphoreSlim gate = new(1);
@@ -51,20 +53,23 @@ public sealed class AppRoleTokenSource : IVaultTokenSource, IVaultTokenRejection
     private readonly Task renewalLoop;
 
     public AppRoleTokenSource(HttpClient http, AppRoleOptions options, IAppRoleSecretIdSource credentials,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null, int maxResponseBytes = VaultHttpClient.DefaultMaxResponseBytes)
     {
-        VaultEndpoint.Validate(http);
+        address = VaultEndpoint.GetAddress(http);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(credentials);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResponseBytes);
         if (string.IsNullOrWhiteSpace(options.RoleId) || !IsSegment(options.Mount))
             throw new ArgumentException("Invalid AppRole settings.", nameof(options));
         this.http = http;
+        this.maxResponseBytes = maxResponseBytes;
         this.options = options;
         this.credentials = credentials;
         time = timeProvider ?? TimeProvider.System;
         renewalLoop = MaintainAsync(shutdown.Token);
     }
 
+    internal Uri Address => address;
 
     // Status contains only non-sensitive lease metadata.
     public VaultAuthenticationStatus GetStatus()
@@ -80,9 +85,10 @@ public sealed class AppRoleTokenSource : IVaultTokenSource, IVaultTokenRejection
         try
         {
             var token = await GetTokenAsync(cancellationToken).ConfigureAwait(false);
-            using var request = new HttpRequestMessage(HttpMethod.Get, "v1/auth/token/lookup-self");
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "v1/auth/token/lookup-self"));
             request.Headers.Add("X-Vault-Token", token);
-            using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var response = await VaultHttpResponse.SendAsync(http, request, maxResponseBytes, cancellationToken)
+                .ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
                 await ObserveRejectionAsync(token, cancellationToken).ConfigureAwait(false);
             return response.IsSuccessStatusCode;
@@ -131,11 +137,12 @@ public sealed class AppRoleTokenSource : IVaultTokenSource, IVaultTokenRejection
     // that an otherwise usable token is invalid.
     private async Task InvalidateRejectedSessionAsync(string token, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "v1/auth/token/lookup-self");
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "v1/auth/token/lookup-self"));
         request.Headers.Add("X-Vault-Token", token);
         try
         {
-            using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+            using var response = await VaultHttpResponse.SendAsync(http, request, maxResponseBytes, ct)
+                .ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
             {
                 session = null;
@@ -282,13 +289,13 @@ public sealed class AppRoleTokenSource : IVaultTokenSource, IVaultTokenRejection
 
     private async Task<HttpResponseMessage> SendAsync(string path, string? token, HttpContent? content, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, "v1/" + path)
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(address, "v1/" + path))
         {
             Content = content ?? new StringContent("{}", Encoding.UTF8, "application/json")
         };
         if (token is not null)
             request.Headers.Add("X-Vault-Token", token);
-        try { return await http.SendAsync(request, ct).ConfigureAwait(false); }
+        try { return await VaultHttpResponse.SendAsync(http, request, maxResponseBytes, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new VaultAuthenticationException("Vault authentication timed out.");

@@ -1,3 +1,3 @@
-using VaultClient.Testing;
+using Vault.Testing;
 
 await TestScenarios.RunAsync(args);

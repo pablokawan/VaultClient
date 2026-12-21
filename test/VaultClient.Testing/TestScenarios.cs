@@ -1,4 +1,4 @@
-namespace VaultClient.Testing;
+namespace Vault.Testing;
 
 internal static class TestScenarios
 {
@@ -7,6 +7,7 @@ internal static class TestScenarios
         await AuthenticationScenario.RunAsync();
         await ReliabilityScenario.RunAsync();
         await ConfigurationScenario.RunAsync();
+        await ClientScenario.RunAsync();
         if (args.Length != 0)
             await VaultScenario.RunAsync(args);
     }
