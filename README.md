@@ -1,5 +1,7 @@
 # VaultClient
 
+[![Build](https://github.com/pablokawan/VaultClient/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pablokawan/VaultClient/actions/workflows/ci.yml)
+
 A lightweight, cross-platform .NET library for HashiCorp Vault, designed for applications that need secure access to secrets, automatic token lifecycle management and dynamic configuration.
 
 ## Features
@@ -24,6 +26,7 @@ dotnet pack src/VaultClient/VaultClient.csproj -c Release
 using VaultClient;
 
 using var http = VaultHttpClient.Create(new Uri("https://vault.example.com"));
+
 var vault = new VaultKvClient(http, new VaultTokenSource(token));
 var secret = await vault.ReadAsync("sample/settings");
 ```
@@ -34,8 +37,10 @@ var secret = await vault.ReadAsync("sample/settings");
 using VaultClient;
 
 using var http = VaultHttpClient.Create(new Uri("https://vault.example.com"));
+
 await using var authentication = new AppRoleTokenSource(http,
     new AppRoleOptions(roleId), new AppRoleSecretIdSource(secretId));
+
 var vault = new VaultKvClient(http, authentication);
 var secret = await vault.ReadAsync("sample/settings");
 ```
@@ -65,8 +70,9 @@ Consumers own the lifecycle and configuration of their transport and credential 
 
 ```csharp
 using var values = System.Text.Json.JsonDocument.Parse("""{"Value":"sample"}""");
+
 await vault.WriteAsync("sample/settings", values.RootElement,
-    expectedVersion: secret!.Version);
+    expectedVersion: secret?.Version ?? 0);
 ```
 
 For Native AOT, write secrets using `JsonElement` or source-generated `JsonTypeInfo<T>`. Use the expected KV version to prevent a concurrent writer from being overwritten. Use version zero for creation. After a failed write, verify the resulting state before retrying.
@@ -88,6 +94,7 @@ The provider publishes a new snapshot after a successful refresh and retains the
 
 ```csharp
 var status = authentication.GetStatus();
+
 bool available = await authentication.CheckHealthAsync();
 ```
 
@@ -95,7 +102,7 @@ These APIs provide health and session status information for applications using 
 
 ## Security considerations
 
-Use appropriately scoped permissions and trusted TLS endpoints. Protect credentials from disclosure, including in logs and diagnostics, and disable automatic redirects on authenticated HTTP clients. Follow the security policies applicable to your application. Ensure that consumers of refreshed configuration can apply changes to derived clients, sessions or caches as appropriate.
+Use appropriately scoped permissions and trusted TLS endpoints. Keep credentials out of source code, logs, and configuration dumps. Disable automatic redirects on authenticated HTTP clients and retain certificate validation. Use dedicated read-only paths for configuration whenever possible. Choose bounded configuration subtrees and appropriate HTTP timeouts and response-size limits. Follow the security policies applicable to your application. Ensure that consumers of refreshed configuration can apply changes to derived clients, sessions or caches as appropriate.
 
 ## Validation
 
