@@ -1,26 +1,33 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
-namespace VaultClient.Configuration;
+namespace Vault.Configuration;
 
 /// <summary>Publishes complete, immutable-by-convention KV snapshots to configuration readers.</summary>
 public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposable
 {
+    public const long DefaultMaxSnapshotBytes = 16L * 1024 * 1024;
     private const int MaxDepth = 32;
     private const int MaxEntries = 10000;
-    private readonly VaultKvClient client;
+    private static readonly TimeSpan DefaultRefreshTimeout = TimeSpan.FromMinutes(2);
+    private readonly IVaultKvClient client;
     private readonly string path;
     private readonly ILogger? logger;
     private readonly SemaphoreSlim refreshLock = new(1, 1);
     private readonly TimeSpan? reloadInterval;
+    private readonly long maxSnapshotBytes;
+    private readonly TimeSpan refreshTimeout;
     private readonly object lifecycleLock = new();
     private CancellationTokenSource? watcherCancellation;
     private volatile bool disposed;
     private bool loaded;
 
-    public VaultConfigurationProvider(VaultKvClient client, string path, ILogger? logger = null, TimeSpan? reloadInterval = null)
+    public VaultConfigurationProvider(IVaultKvClient client, string path, ILogger? logger = null,
+        TimeSpan? reloadInterval = null, long maxSnapshotBytes = DefaultMaxSnapshotBytes,
+        TimeSpan? refreshTimeout = null)
     {
         this.client = client ?? throw new ArgumentNullException(nameof(client));
         this.logger = logger;
@@ -28,6 +35,12 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
         if (reloadInterval is { } interval && (interval < TimeSpan.FromMilliseconds(1) || interval > TimeSpan.FromDays(1)))
             throw new ArgumentOutOfRangeException(nameof(reloadInterval));
         this.reloadInterval = reloadInterval;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSnapshotBytes);
+        this.maxSnapshotBytes = maxSnapshotBytes;
+        this.refreshTimeout = refreshTimeout ?? DefaultRefreshTimeout;
+        if (this.refreshTimeout < TimeSpan.FromMilliseconds(1)
+            || this.refreshTimeout > TimeSpan.FromMilliseconds(uint.MaxValue - 1L))
+            throw new ArgumentOutOfRangeException(nameof(refreshTimeout));
     }
 
     public override void Load()
@@ -89,21 +102,39 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
     public async Task<bool> RefreshAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(refreshTimeout);
+        try
+        {
+            return await RefreshSnapshotAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Vault configuration refresh exceeded its time limit.");
+        }
+    }
+
+    private async Task<bool> RefreshSnapshotAsync(CancellationToken cancellationToken)
+    {
         bool changed;
         await refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             var snapshot = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var count = 0;
+            long snapshotBytes = 0;
             var root = await client.ReadAsync(path, cancellationToken).ConfigureAwait(false);
             if (root is not null)
-                Flatten(root.Values, "", 0, snapshot, ref count);
+                Flatten(root.Values, "", 0, snapshot, ref count, ref snapshotBytes, cancellationToken);
             await ReadFolderAsync(path, "", 0).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
             changed = !loaded || Data.Count != snapshot.Count
                 || snapshot.Any(pair => !Data.TryGetValue(pair.Key, out var old) || old != pair.Value);
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (changed)
             {
                 Data = snapshot;
@@ -139,7 +170,7 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
                         var secret = await client.ReadAsync(child, cancellationToken).ConfigureAwait(false);
                         if (secret is null)
                             continue; // A deleted or destroyed current version has no configuration values.
-                        Flatten(secret.Values, key, 0, snapshot, ref count);
+                        Flatten(secret.Values, key, 0, snapshot, ref count, ref snapshotBytes, cancellationToken);
                     }
                 }
             }
@@ -161,9 +192,11 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
         return changed;
     }
 
-    private static void Flatten(JsonElement value, string key, int depth,
-        Dictionary<string, string?> snapshot, ref int count)
+    private void Flatten(JsonElement value, string key, int depth,
+        Dictionary<string, string?> snapshot, ref int count, ref long snapshotBytes,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (depth > MaxDepth || ++count > MaxEntries)
             throw new InvalidOperationException("Vault configuration tree exceeds its limits.");
         switch (value.ValueKind)
@@ -175,7 +208,8 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
                     ValidateSegment(property.Name);
                     if (!properties.Add(property.Name))
                         throw new InvalidOperationException("Vault configuration contains duplicate keys.");
-                    Flatten(property.Value, key.Length == 0 ? property.Name : key + ":" + property.Name, depth + 1, snapshot, ref count);
+                    Flatten(property.Value, key.Length == 0 ? property.Name : key + ":" + property.Name,
+                        depth + 1, snapshot, ref count, ref snapshotBytes, cancellationToken);
                 }
                 break;
             case JsonValueKind.Array:
@@ -183,7 +217,8 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
                 foreach (var item in value.EnumerateArray())
                 {
                     var child = (index++).ToString(CultureInfo.InvariantCulture);
-                    Flatten(item, key.Length == 0 ? child : key + ":" + child, depth + 1, snapshot, ref count);
+                    Flatten(item, key.Length == 0 ? child : key + ":" + child,
+                        depth + 1, snapshot, ref count, ref snapshotBytes, cancellationToken);
                 }
                 break;
             case JsonValueKind.String:
@@ -197,8 +232,13 @@ public sealed class VaultConfigurationProvider : ConfigurationProvider, IDisposa
                     JsonValueKind.Null => null,
                     _ => value.GetRawText()
                 };
+                long entryBytes = (long)Encoding.UTF8.GetByteCount(key)
+                    + (text is null ? 0 : Encoding.UTF8.GetByteCount(text));
+                if (entryBytes > maxSnapshotBytes - snapshotBytes)
+                    throw new InvalidOperationException("Vault configuration snapshot exceeds its size limit.");
                 if (!snapshot.TryAdd(key, text))
                     throw new InvalidOperationException("Vault configuration contains duplicate keys.");
+                snapshotBytes += entryBytes;
                 break;
             default:
                 throw new InvalidOperationException("Vault configuration contains an invalid value.");

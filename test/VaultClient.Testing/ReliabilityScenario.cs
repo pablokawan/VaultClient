@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
-namespace VaultClient.Testing;
+namespace Vault.Testing;
 
 internal static class ReliabilityScenario
 {
@@ -11,6 +11,7 @@ internal static class ReliabilityScenario
     {
         await CheckAuthenticationRetryAsync();
         await CheckResponseTimeoutAsync();
+        await CheckResponseLimitAsync();
         using var document = JsonDocument.Parse("""{"Value":"fixture-sensitive"}""");
         var secret = new VaultKvSecret(document.RootElement, 2);
         var options = new AppRoleOptions("fixture-sensitive");
@@ -35,6 +36,14 @@ internal static class ReliabilityScenario
             return ValueTask.FromResult("fixture");
         });
         await using var auth = new AppRoleTokenSource(http, new AppRoleOptions("fixture"), source, clock);
+        var vault = new VaultKvClient(http, auth);
+        http.BaseAddress = new Uri("https://changed.example.test/");
+        try
+        {
+            _ = new VaultKvClient(http, auth);
+            throw new InvalidOperationException("AppRole credentials were accepted for a different origin.");
+        }
+        catch (ArgumentException ex) when (ex.ParamName == "tokens") { }
 
         await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => ExpectAuthenticationFailureAsync(auth)));
         if (requests != 1 || auth.GetStatus().Authenticated)
@@ -58,6 +67,11 @@ internal static class ReliabilityScenario
             || await auth.GetTokenAsync() != "fixture-token-2" || requests != 3)
             throw new InvalidOperationException("Confirmed invalid session was not replaced.");
         Console.WriteLine("OK: confirmed revocation permits immediate re-authentication");
+
+        handler.Revoked = false;
+        if (!await auth.CheckHealthAsync() || await vault.ReadAsync("sample/settings") is not { Version: 1 })
+            throw new InvalidOperationException("Expected health and KV results from the original endpoint.");
+        Console.WriteLine("OK: login, renewal, lookup, health and KV requests retain the original endpoint");
     }
 
     private static async Task ExpectAuthenticationFailureAsync(AppRoleTokenSource auth)
@@ -95,6 +109,59 @@ internal static class ReliabilityScenario
         Console.WriteLine("OK: default HTTP timeout includes response download");
     }
 
+    private static async Task CheckResponseLimitAsync()
+    {
+        const string json = """{"data":{"data":{"value":"fixture"},"metadata":{"version":1}}}""";
+        var payload = Encoding.UTF8.GetBytes(json);
+        using var handler = new ResponseHandler(() => new StreamContent(new UnseekableStream(payload)));
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        var small = new VaultKvClient(http, new VaultTokenSource("fixture"), maxResponseBytes: payload.Length - 1);
+        await ExpectOversizedResponseAsync(small);
+
+        var exact = new VaultKvClient(http, new VaultTokenSource("fixture"), maxResponseBytes: payload.Length);
+        if (await exact.ReadAsync("sample/settings") is not { Version: 1 })
+            throw new InvalidOperationException("A response at the size limit was rejected.");
+
+        using var declaredLengthHandler = new ResponseHandler(() =>
+        {
+            var content = new StringContent(json);
+            content.Headers.ContentLength = 16 * 1024 * 1024 + 1;
+            return content;
+        });
+        using var declaredLengthHttp = new HttpClient(declaredLengthHandler) { BaseAddress = http.BaseAddress };
+        await ExpectOversizedResponseAsync(new VaultKvClient(declaredLengthHttp, new VaultTokenSource("fixture")));
+
+        using var authHandler = new ResponseHandler(() => new StringContent(
+            """{"auth":{"client_token":"fixture","lease_duration":60,"renewable":true}}"""));
+        using var authHttp = new HttpClient(authHandler) { BaseAddress = http.BaseAddress };
+        await using var auth = new AppRoleTokenSource(authHttp, new AppRoleOptions("fixture"),
+            new AppRoleSecretIdSource("fixture"), maxResponseBytes: 16);
+        await ExpectAuthenticationFailureAsync(auth);
+
+        Console.WriteLine("OK: default and configurable response limits cover declared and streamed body sizes");
+    }
+
+    private static async Task ExpectOversizedResponseAsync(VaultKvClient client)
+    {
+        try
+        {
+            await client.ReadAsync("sample/settings");
+            throw new InvalidOperationException("An oversized response was accepted.");
+        }
+        catch (HttpRequestException ex) when (ex.Message.Contains("size limit", StringComparison.Ordinal)) { }
+    }
+
+    private sealed class UnseekableStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override bool CanSeek => false;
+    }
+
+    private sealed class ResponseHandler(Func<HttpContent> content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content() });
+    }
+
     private sealed class FixtureClock : TimeProvider
     {
         private long ticks = DateTimeOffset.UtcNow.Ticks;
@@ -125,6 +192,8 @@ internal static class ReliabilityScenario
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (request.RequestUri!.GetLeftPart(UriPartial.Authority) != "http://localhost")
+                throw new InvalidOperationException("A Vault request changed its original endpoint.");
             HttpResponseMessage response;
             switch (request.RequestUri!.AbsolutePath)
             {
@@ -143,6 +212,13 @@ internal static class ReliabilityScenario
                 case "/v1/auth/token/lookup-self":
                     Lookups++;
                     response = new HttpResponseMessage(Revoked ? HttpStatusCode.Forbidden : HttpStatusCode.OK);
+                    break;
+                case "/v1/kv/data/sample/settings":
+                    response = new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"data":{"data":{"value":"fixture"},"metadata":{"version":1}}}""",
+                            Encoding.UTF8, "application/json")
+                    };
                     break;
                 default:
                     throw new InvalidOperationException("Unexpected request.");

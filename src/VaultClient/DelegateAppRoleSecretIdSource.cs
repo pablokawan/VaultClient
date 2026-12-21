@@ -1,4 +1,4 @@
-namespace VaultClient;
+namespace Vault;
 
 /// <summary>Supplies a SecretID using a caller-provided asynchronous function.</summary>
 public sealed class DelegateAppRoleSecretIdSource : IAppRoleSecretIdSource

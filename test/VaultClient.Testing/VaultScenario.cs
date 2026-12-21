@@ -1,11 +1,11 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using VaultClient;
-using VaultClient.Configuration;
+using Vault;
+using Vault.Configuration;
 using Microsoft.Extensions.Configuration;
 
-namespace VaultClient.Testing;
+namespace Vault.Testing;
 
 internal static class VaultScenario
 {
@@ -48,11 +48,14 @@ internal static class VaultScenario
         }
 
         var staticCredential = await CreateSecretIdAsync();
-        await using (var simpleAuth = new AppRoleTokenSource(http, new AppRoleOptions(roleId),
-            new AppRoleSecretIdSource(staticCredential)))
+        var settings = new VaultClientSettings(address, new AppRoleAuthentication(roleId,
+            new AppRoleSecretIdSource(staticCredential))) { HttpClient = http };
+        await using (IVaultClient simpleClient = new VaultClient(settings))
         {
-            Check(!string.IsNullOrWhiteSpace(await simpleAuth.GetTokenAsync(ct))
-                && await simpleAuth.CheckHealthAsync(ct), "AppRole login with a built-in static credential provider");
+            Check(await simpleClient.CheckHealthAsync(ct) && simpleClient.GetStatus() is { Authenticated: true },
+                "VaultClient AppRole login with a built-in static credential provider");
+            Check((await simpleClient.ListAsync("sample/lab", ct)).Count == 0,
+                "VaultClient performs KV operations with the same AppRole session");
         }
 
         var source = new FixtureSecretIdSource();

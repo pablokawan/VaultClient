@@ -1,7 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 
-namespace VaultClient;
+namespace Vault;
 
 internal static class VaultJsonContent
 {

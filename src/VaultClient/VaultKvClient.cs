@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 
-namespace VaultClient;
+namespace Vault;
 
 public sealed record VaultKvSecret(JsonElement Values, int Version)
 {
@@ -18,23 +18,30 @@ public sealed class VaultRequestException(string operation, HttpStatusCode statu
     public HttpStatusCode StatusCode { get; } = statusCode;
 }
 
-public sealed class VaultKvClient
+public sealed class VaultKvClient : IVaultKvClient
 {
     private static readonly Regex Segment = new(@"\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z", RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.General);
     private readonly HttpClient _client;
+    private readonly Uri _address;
     private readonly IVaultTokenSource _tokens;
     private readonly string _mount;
+    private readonly int _maxResponseBytes;
 
-    public VaultKvClient(HttpClient httpClient, IVaultTokenSource tokens, string mount = "kv")
+    public VaultKvClient(HttpClient httpClient, IVaultTokenSource tokens, string mount = "kv",
+        int maxResponseBytes = VaultHttpClient.DefaultMaxResponseBytes)
     {
-        VaultEndpoint.Validate(httpClient);
+        _address = VaultEndpoint.GetAddress(httpClient);
         ArgumentNullException.ThrowIfNull(tokens);
+        if (tokens is AppRoleTokenSource appRole && appRole.Address != _address)
+            throw new ArgumentException("The AppRole source and KV client must use the same Vault origin.", nameof(tokens));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResponseBytes);
         if (!IsValidPath(mount))
             throw new ArgumentException("Invalid Vault mount.", nameof(mount));
         _client = httpClient;
         _tokens = tokens;
         _mount = mount;
+        _maxResponseBytes = maxResponseBytes;
     }
 
     public async Task<IReadOnlyList<string>> ListAsync(string path, CancellationToken cancellationToken = default)
@@ -134,10 +141,11 @@ public sealed class VaultKvClient
         if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
             throw new InvalidOperationException("Vault authentication is unavailable.");
 
-        using var request = new HttpRequestMessage(method, $"v1/{_mount}/{section}/{path}" + (list ? "?list=true" : ""));
+        var address = new Uri(_address, $"v1/{_mount}/{section}/{path}" + (list ? "?list=true" : ""));
+        using var request = new HttpRequestMessage(method, address);
         request.Headers.Add("X-Vault-Token", token);
         request.Content = content;
-        var response = await _client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
+        var response = await VaultHttpResponse.SendAsync(_client, request, _maxResponseBytes, cancellationToken);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
             && _tokens is IVaultTokenRejectionHandler observer)
         {
@@ -147,7 +155,9 @@ public sealed class VaultKvClient
         return response;
     }
 
-    private static bool IsValidPath(string? path) => !string.IsNullOrEmpty(path) && path.Length <= 500
+    internal Uri Address => _address;
+
+    internal static bool IsValidPath(string? path) => !string.IsNullOrEmpty(path) && path.Length <= 500
         && path.Split('/').All(part => Segment.IsMatch(part) && part is not ("." or ".."));
 
     private static void EnsureSuccess(HttpResponseMessage response, string operation)

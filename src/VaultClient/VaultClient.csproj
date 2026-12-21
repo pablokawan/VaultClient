@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>VaultClient</PackageId>
+    <RootNamespace>Vault</RootNamespace>
     <Authors>Kawan Trindade</Authors>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>A .NET client for HashiCorp Vault with automatic AppRole token renewal and configuration integration.</Description>

@@ -1,9 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using VaultClient;
+using Vault;
 
-namespace VaultClient.Testing;
+namespace Vault.Testing;
 
 internal static class AuthenticationScenario
 {

@@ -1,11 +1,13 @@
-namespace VaultClient;
+namespace Vault;
 
 internal static class VaultEndpoint
 {
-    public static void Validate(HttpClient httpClient)
+    public static Uri GetAddress(HttpClient httpClient)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
-        Validate(httpClient.BaseAddress, nameof(httpClient));
+        var address = httpClient.BaseAddress;
+        Validate(address, nameof(httpClient));
+        return address!;
     }
 
     public static void Validate(Uri? address, string parameterName)

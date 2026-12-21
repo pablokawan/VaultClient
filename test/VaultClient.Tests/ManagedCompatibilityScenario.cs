@@ -1,9 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using VaultClient;
+using Vault;
 
-namespace VaultClient.Testing;
+namespace Vault.Testing;
 
 internal static class ManagedCompatibilityScenario
 {

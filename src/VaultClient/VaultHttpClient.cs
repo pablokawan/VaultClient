@@ -1,8 +1,10 @@
-namespace VaultClient;
+namespace Vault;
 
 /// <summary>Creates a general-purpose HTTP client for Vault using standard TLS validation.</summary>
 public static class VaultHttpClient
 {
+    public const int DefaultMaxResponseBytes = 16 * 1024 * 1024;
+
     public static HttpClient Create(Uri address)
     {
         ArgumentNullException.ThrowIfNull(address);
