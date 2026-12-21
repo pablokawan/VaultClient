@@ -155,6 +155,13 @@ test/VaultClient.NativeAot/bin/native/VaultClient.NativeAot
 test/run-vault-lab.sh test/VaultClient.NativeAot/bin/native/VaultClient.NativeAot
 ```
 
+## Community
+
+- [Contributing and Semantic Versioning](https://github.com/pablokawan/VaultClient/blob/main/CONTRIBUTING.md)
+- [Code of Conduct](https://github.com/pablokawan/VaultClient/blob/main/CODE_OF_CONDUCT.md)
+- [Security policy](https://github.com/pablokawan/VaultClient/blob/main/SECURITY.md)
+- [Support](https://github.com/pablokawan/VaultClient/blob/main/SUPPORT.md)
+
 ## License
 
 [MIT](LICENSE).
