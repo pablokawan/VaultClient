@@ -1,0 +1,31 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet build VaultClient.sln -c Release
+      - run: dotnet run --project test/VaultClient.Tests -c Release --no-build
+      - run: test/run-vault-lab.sh
+      - name: Publish Native AOT test executable
+        run: dotnet publish test/VaultClient.NativeAot -c Release -r linux-x64 -o "${{ runner.temp }}/vaultclient-native"
+      - run: '"${{ runner.temp }}/vaultclient-native/VaultClient.NativeAot"'
+      - run: 'test/run-vault-lab.sh "${{ runner.temp }}/vaultclient-native/VaultClient.NativeAot"'
+      - run: dotnet pack src/VaultClient/VaultClient.csproj -c Release --no-build

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <!-- GitHub initialized this repository with SHA-256 commits. SDK 8 SourceLink expects SHA-1. -->
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/pablokawan/VaultClient</RepositoryUrl>
+  </PropertyGroup>
+</Project>
