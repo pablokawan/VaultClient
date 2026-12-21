@@ -48,8 +48,10 @@ internal static class VaultScenario
         }
 
         var staticCredential = await CreateSecretIdAsync();
-        var settings = new VaultClientSettings(address, new AppRoleAuthentication(roleId,
-            new AppRoleSecretIdSource(staticCredential))) { HttpClient = http };
+        var settings = new VaultClientSettings(address, new AppRoleAuthentication(roleId, staticCredential))
+        {
+            HttpClient = http
+        };
         await using (IVaultClient simpleClient = new VaultClient(settings))
         {
             Check(await simpleClient.CheckHealthAsync(ct) && simpleClient.GetStatus() is { Authenticated: true },

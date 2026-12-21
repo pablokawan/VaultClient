@@ -1,6 +1,7 @@
 # VaultClient
 
 [![Build](https://github.com/pablokawan/VaultClient/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pablokawan/VaultClient/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/github/v/release/pablokawan/VaultClient?label=NuGet)](https://github.com/pablokawan/VaultClient/releases/latest)
 
 A lightweight, cross-platform .NET library for HashiCorp Vault, designed for applications that need secure access to secrets, automatic token lifecycle management and dynamic configuration.
 
@@ -14,7 +15,13 @@ A lightweight, cross-platform .NET library for HashiCorp Vault, designed for app
 
 ## Getting started
 
-VaultClient targets .NET 8 and later, including Native AOT applications. The package is currently built from source and exposes its API through the `Vault` namespace.
+VaultClient targets .NET 8 and later, including Native AOT applications, and exposes its API through the `Vault` namespace.
+
+### Installation
+
+Download the `.nupkg` from [GitHub Releases](https://github.com/pablokawan/VaultClient/releases/latest) and use it from a local NuGet source. Packages are also published to the [GitHub NuGet registry](https://nuget.pkg.github.com/pablokawan/index.json), which requires authentication as described in the [GitHub Packages documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-nuget-registry).
+
+To build the package from source:
 
 ```bash
 dotnet pack src/VaultClient/VaultClient.csproj -c Release
@@ -51,8 +58,7 @@ var roleId = Environment.GetEnvironmentVariable("VAULT_ROLE_ID")
 var secretId = Environment.GetEnvironmentVariable("VAULT_SECRET_ID")
     ?? throw new InvalidOperationException("VAULT_SECRET_ID is required.");
 
-var authentication = new AppRoleAuthentication(roleId,
-    new AppRoleSecretIdSource(secretId));
+var authentication = new AppRoleAuthentication(roleId, secretId);
 
 var settings = new VaultClientSettings("https://vault.example.com", authentication);
 
@@ -61,7 +67,7 @@ await using IVaultClient vault = new VaultClient(settings);
 var secret = await vault.ReadAsync("sample/settings");
 ```
 
-Supply the address and credentials through your application's approved configuration. Use `AppRoleSecretIdSource` when the supplied credential is valid for reuse. When a fresh credential is required for each login, pass your application’s credential retrieval callback to `DelegateAppRoleSecretIdSource`. The callback accepts a `CancellationToken` and returns a `ValueTask<string>`. It should honor cancellation and supply a usable credential when a new session is required. AppRole authentication and token renewal are managed by the library.
+Supply the address and credentials through your application's approved configuration. The direct constructor is intended for a SecretID that can be reused. For application-defined credential retrieval, pass an `IAppRoleSecretIdSource` to `AppRoleAuthentication`. When a fresh credential is required for each login, use `DelegateAppRoleSecretIdSource` with your application’s credential retrieval callback. The callback accepts a `CancellationToken` and returns a `ValueTask<string>`. It should honor cancellation and supply a usable credential when a new session is required. AppRole authentication and token renewal are managed by the library.
 
 ### Extensibility
 
